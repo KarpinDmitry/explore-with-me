@@ -19,6 +19,14 @@ spring:
     init:
       mode: never
 
+  cloud:
+    config:
+      enabled: false
+
+eureka:
+  client:
+    enabled: false
+
 logging:
   level:
     org.springframework.orm.jpa: INFO
