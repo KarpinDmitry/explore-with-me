@@ -2,12 +2,11 @@ FROM maven:3.9.9-eclipse-temurin-21 AS build
 WORKDIR /app
 
 COPY . .
-RUN mvn -pl ewm-main-service/main-server -am -DskipTests package
+RUN mvn -pl infra/config-server -am -DskipTests package
 
 FROM eclipse-temurin:21-jre
 WORKDIR /app
 
-COPY --from=build /app/ewm-main-service/main-server/target/*.jar app.jar
+COPY --from=build /app/infra/config-server/target/*.jar app.jar
 
-EXPOSE 8080
 ENTRYPOINT ["java", "-jar", "app.jar"]
