@@ -1,5 +1,5 @@
 server:
-  port: 8080
+  port: 0
 
 spring:
   datasource:
@@ -19,9 +19,6 @@ spring:
     init:
       mode: always
       schema-locations: classpath:schema.sql
-
-stats-server:
-  url: ${STATS_SERVER_URL:http://localhost:9090}
 
 logging:
   level:

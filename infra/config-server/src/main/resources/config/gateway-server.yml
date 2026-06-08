@@ -1,0 +1,19 @@
+server:
+  port: 8080
+
+spring:
+  cloud:
+    gateway:
+      routes:
+        - id: ewm-main-service-admin
+          uri: lb://main-service
+          predicates:
+            - Path=/admin/**
+        - id: ewm-main-service-private
+          uri: lb://main-service
+          predicates:
+            - Path=/users/**
+        - id: ewm-main-service-public
+          uri: lb://main-service
+          predicates:
+            - Path=/events/**, /categories/**, /compilations/**, /locations/**

@@ -13,3 +13,11 @@ spring:
   test:
     database:
       replace: none
+
+  cloud:
+    config:
+      enabled: false
+
+eureka:
+  client:
+    enabled: false
