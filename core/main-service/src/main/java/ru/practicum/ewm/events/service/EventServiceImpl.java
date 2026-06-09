@@ -6,27 +6,24 @@ import org.springframework.data.domain.Sort;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import ru.practicum.ewm.category.model.Category;
+import ru.practicum.ewm.category.repository.CategoryRepository;
+import ru.practicum.ewm.client.RequestClient;
+import ru.practicum.ewm.client.UserClient;
 import ru.practicum.ewm.events.dto.*;
 import ru.practicum.ewm.events.mapper.EventMapper;
-import ru.practicum.ewm.events.mapper.RequestMapper;
 import ru.practicum.ewm.events.model.*;
 import ru.practicum.ewm.events.repository.EventRepository;
 import ru.practicum.ewm.events.repository.EventSpecifications;
-import ru.practicum.ewm.events.repository.ParticipationRequestRepository;
-import ru.practicum.ewm.exception.BadRequestException;
 import ru.practicum.ewm.events.util.DateTimeUtil;
 import ru.practicum.ewm.events.util.OffsetBasedPageRequest;
-
+import ru.practicum.ewm.exception.BadRequestException;
 import ru.practicum.ewm.exception.ConflictException;
 import ru.practicum.ewm.exception.NotFoundException;
 
-import ru.practicum.ewm.users.repository.UserRepository;
-import ru.practicum.ewm.category.repository.CategoryRepository;
-import ru.practicum.ewm.users.model.User;
-import ru.practicum.ewm.category.model.Category;
-
 import java.time.LocalDateTime;
 import java.util.*;
+import java.util.stream.Collectors;
 
 @Service
 @RequiredArgsConstructor
@@ -34,11 +31,9 @@ import java.util.*;
 public class EventServiceImpl implements EventService {
 
     private final EventRepository eventRepository;
-    private final ParticipationRequestRepository requestRepository;
-
-    private final UserRepository userRepository;
     private final CategoryRepository categoryRepository;
-
+    private final UserClient userClient;
+    private final RequestClient requestClient;
     private final StatsFacade statsFacade;
 
     //PUBLIC
@@ -60,14 +55,11 @@ public class EventServiceImpl implements EventService {
         LocalDateTime start = DateTimeUtil.parseNullable(rangeStart);
         LocalDateTime end = DateTimeUtil.parseNullable(rangeEnd);
 
-        // если диапазон не задан — только будущие события
-        if (start == null && end == null) {
-            start = LocalDateTime.now();
-        } else if (start == null) {
+        if (start == null) {
             start = LocalDateTime.now();
         }
 
-        if (end != null && start != null && end.isBefore(start)) {
+        if (end != null && end.isBefore(start)) {
             throw new BadRequestException("Дата окончания не может быть раньше даты начала!");
         }
 
@@ -76,26 +68,23 @@ public class EventServiceImpl implements EventService {
                 .and(EventSpecifications.categoryIn(categories))
                 .and(EventSpecifications.paid(paid))
                 .and(EventSpecifications.eventDateAfter(start))
-                .and(EventSpecifications.eventDateBefore(end))
-                .and(EventSpecifications.onlyAvailable(onlyAvailable));
+                .and(EventSpecifications.eventDateBefore(end));
 
         if (sort == PublicEventSort.VIEWS) {
             List<Event> all = eventRepository.findAll(spec);
-            List<EventShortDto> mapped = toShortDtosWithMeta(all);
+            List<EventShortDto> mapped = toShortDtosWithMeta(all, onlyAvailable);
             mapped.sort(
                     Comparator.comparingLong((EventShortDto d) -> d.getViews() == null ? 0L : d.getViews())
                             .reversed()
             );
-
             return slice(mapped, from, size);
         }
 
-        // EVENT_DATE (или null): сортируем по eventDate в БД
         Sort dbSort = Sort.by(Sort.Direction.ASC, "eventDate");
         OffsetBasedPageRequest pageable = new OffsetBasedPageRequest(from, size, dbSort);
 
         List<Event> page = eventRepository.findAll(spec, pageable).getContent();
-        return toShortDtosWithMeta(page);
+        return toShortDtosWithMeta(page, onlyAvailable);
     }
 
     @Override
@@ -104,7 +93,7 @@ public class EventServiceImpl implements EventService {
 
         Event event = eventRepository.findById(id)
                 .filter(e -> e.getState() == EventState.PUBLISHED)
-                .orElseThrow(() -> new NotFoundException("Событие в id= " + id + " не найдено!"));
+                .orElseThrow(() -> new NotFoundException("Событие с id=" + id + " не найдено!"));
 
         return toFullDtoWithMeta(event);
     }
@@ -117,23 +106,21 @@ public class EventServiceImpl implements EventService {
 
         OffsetBasedPageRequest pageable = new OffsetBasedPageRequest(from, size, Sort.by("id").ascending());
         List<Event> events = eventRepository.findAll(
-                (root, query, cb) -> cb.equal(root.get("initiator").get("id"), userId),
+                (root, query, cb) -> cb.equal(root.get("initiatorId"), userId),
                 pageable
         ).getContent();
 
-        return toShortDtosWithMeta(events);
+        return toShortDtosWithMeta(events, null);
     }
 
     @Override
     @Transactional
     public EventFullDto addEvent(long userId, NewEventDto dto) {
-        User user = userRepository.findById(userId)
-                .orElseThrow(() -> new NotFoundException("Пользователь с id=" + userId + " не найден!"));
+        ensureUserExists(userId);
 
         Category category = categoryRepository.findById(dto.getCategory())
-                .orElseThrow(() -> new NotFoundException("Категория с id=" + userId + " не найдена!"));
+                .orElseThrow(() -> new NotFoundException("Категория с id=" + dto.getCategory() + " не найдена!"));
 
-        // правило Swagger: не раньше чем через 2 часа
         if (dto.getEventDate().isBefore(LocalDateTime.now().plusHours(2))) {
             throw new BadRequestException("До даты события должно оставаться не менее 2 часов!");
         }
@@ -143,14 +130,12 @@ public class EventServiceImpl implements EventService {
         e.setAnnotation(dto.getAnnotation());
         e.setDescription(dto.getDescription());
         e.setCategory(category);
-        e.setInitiator(user);
+        e.setInitiatorId(userId);
         e.setLocation(EventMapper.toEmb(dto.getLocation()));
         e.setEventDate(dto.getEventDate());
-
         e.setPaid(dto.getPaid() != null ? dto.getPaid() : false);
         e.setParticipantLimit(dto.getParticipantLimit() != null ? dto.getParticipantLimit() : 0);
         e.setRequestModeration(dto.getRequestModeration() != null ? dto.getRequestModeration() : true);
-
         e.setState(EventState.PENDING);
         e.setCreatedOn(LocalDateTime.now());
         e.setPublishedOn(null);
@@ -168,10 +153,10 @@ public class EventServiceImpl implements EventService {
         ensureUserExists(userId);
 
         Event e = eventRepository.findById(eventId)
-                .orElseThrow(() -> new NotFoundException("Событие с id=" + userId + " не найдено!"));
+                .orElseThrow(() -> new NotFoundException("Событие с id=" + eventId + " не найдено!"));
 
-        if (!Objects.equals(e.getInitiator().getId(), userId)) {
-            throw new NotFoundException("Событие с id=" + userId + " не найдено!");
+        if (!Objects.equals(e.getInitiatorId(), userId)) {
+            throw new NotFoundException("Событие с id=" + eventId + " не найдено!");
         }
 
         return toFullDtoWithMeta(e);
@@ -183,18 +168,16 @@ public class EventServiceImpl implements EventService {
         ensureUserExists(userId);
 
         Event e = eventRepository.findById(eventId)
-                .orElseThrow(() -> new NotFoundException("Событие с id=" + userId + " не найдено!"));
+                .orElseThrow(() -> new NotFoundException("Событие с id=" + eventId + " не найдено!"));
 
-        if (!Objects.equals(e.getInitiator().getId(), userId)) {
-            throw new NotFoundException("Событие с id=" + userId + " не найдено!");
+        if (!Objects.equals(e.getInitiatorId(), userId)) {
+            throw new NotFoundException("Событие с id=" + eventId + " не найдено!");
         }
 
-        // правило Swagger: менять можно только CANCELED или PENDING
         if (!(e.getState() == EventState.PENDING || e.getState() == EventState.CANCELED)) {
             throw new ConflictException("Допускается изменение событий, находящихся в статусе pending или canceled.");
         }
 
-        // правило Swagger: дата не раньше +2 часа
         if (dto.getEventDate() != null && dto.getEventDate().isBefore(LocalDateTime.now().plusHours(2))) {
             throw new BadRequestException("До даты события должно оставаться не менее 2 часов");
         }
@@ -209,94 +192,35 @@ public class EventServiceImpl implements EventService {
         ensureUserExists(userId);
 
         Event e = eventRepository.findById(eventId)
-                .orElseThrow(() -> new NotFoundException("Событие с id=" + userId + " не найдено!"));
+                .orElseThrow(() -> new NotFoundException("Событие с id=" + eventId + " не найдено!"));
 
-        if (!Objects.equals(e.getInitiator().getId(), userId)) {
-            throw new NotFoundException("Событие с id=" + userId + " не найдено!");
+        if (!Objects.equals(e.getInitiatorId(), userId)) {
+            throw new NotFoundException("Событие с id=" + eventId + " не найдено!");
         }
 
-        return requestRepository.findAllByEvent_IdOrderByIdAsc(eventId)
-                .stream()
-                .map(RequestMapper::toDto)
-                .toList();
+        return requestClient.getEventParticipants(eventId);
     }
 
     @Override
     @Transactional
-    public EventRequestStatusUpdateResult changeRequestStatus(long userId, long eventId, EventRequestStatusUpdateRequest dto) {
+    public EventRequestStatusUpdateResult changeRequestStatus(long userId, long eventId,
+                                                              EventRequestStatusUpdateRequest dto) {
         ensureUserExists(userId);
 
         Event e = eventRepository.findById(eventId)
-                .orElseThrow(() -> new NotFoundException("Событие с id=" + userId + " не найдено!"));
+                .orElseThrow(() -> new NotFoundException("Событие с id=" + eventId + " не найдено!"));
 
-        if (!Objects.equals(e.getInitiator().getId(), userId)) {
-            throw new NotFoundException("Событие с id=" + userId + " не найдено!");
+        if (!Objects.equals(e.getInitiatorId(), userId)) {
+            throw new NotFoundException("Событие с id=" + eventId + " не найдено!");
         }
 
-        List<ParticipationRequest> requests = requestRepository.findAllByIdIn(dto.getRequestIds());
-        if (requests.size() != dto.getRequestIds().size()) {
-            throw new NotFoundException("Не все запросы были найдены.");
-        }
+        BatchStatusChangeRequest batchRequest = new BatchStatusChangeRequest();
+        batchRequest.setRequestIds(dto.getRequestIds());
+        batchRequest.setStatus(dto.getStatus());
+        batchRequest.setParticipantLimit(e.getParticipantLimit());
+        batchRequest.setRequestModeration(Boolean.TRUE.equals(e.getRequestModeration()));
 
-        for (ParticipationRequest r : requests) {
-            if (!Objects.equals(r.getEvent().getId(), eventId)) {
-                throw new ConflictException("Запрос не принадлежит указанному событию!");
-            }
-            if (r.getStatus() != RequestStatus.PENDING) {
-                throw new ConflictException("Изменение статуса допускается исключительно для запросов в статусе PENDING!");
-            }
-        }
-
-        EventRequestStatusUpdateResult result = new EventRequestStatusUpdateResult();
-
-        // если лимит 0 или модерация выключена — подтверждение не требуется
-        if (e.getParticipantLimit() == 0 || !Boolean.TRUE.equals(e.getRequestModeration())) {
-            for (ParticipationRequest r : requests) {
-                if (dto.getStatus() == RequestUpdateStatus.CONFIRMED) {
-                    r.setStatus(RequestStatus.CONFIRMED);
-                    result.getConfirmedRequests().add(RequestMapper.toDto(r));
-                } else {
-                    r.setStatus(RequestStatus.REJECTED);
-                    result.getRejectedRequests().add(RequestMapper.toDto(r));
-                }
-            }
-            requestRepository.saveAll(requests);
-            return result;
-        }
-
-        long confirmed = requestRepository.countByEvent_IdAndStatus(eventId, RequestStatus.CONFIRMED);
-        int limit = e.getParticipantLimit();
-
-        if (dto.getStatus() == RequestUpdateStatus.CONFIRMED) {
-            for (ParticipationRequest r : requests) {
-                if (confirmed >= limit) {
-                    throw new ConflictException("Превышено допустимое количество участников!");
-                }
-                r.setStatus(RequestStatus.CONFIRMED);
-                confirmed++;
-                result.getConfirmedRequests().add(RequestMapper.toDto(r));
-            }
-            requestRepository.saveAll(requests);
-
-            // если лимит исчерпан — отклонить все оставшиеся pending
-            if (confirmed >= limit) {
-                List<ParticipationRequest> pending = requestRepository.findAllByEvent_IdAndStatus(eventId, RequestStatus.PENDING);
-                for (ParticipationRequest p : pending) {
-                    p.setStatus(RequestStatus.REJECTED);
-                }
-                requestRepository.saveAll(pending);
-            }
-
-            return result;
-        }
-
-        // REJECTED
-        for (ParticipationRequest r : requests) {
-            r.setStatus(RequestStatus.REJECTED);
-            result.getRejectedRequests().add(RequestMapper.toDto(r));
-        }
-        requestRepository.saveAll(requests);
-        return result;
+        return requestClient.changeRequestStatus(eventId, batchRequest);
     }
 
     //ADMIN
@@ -333,7 +257,7 @@ public class EventServiceImpl implements EventService {
         applyAdminUpdate(e, dto);
 
         if (dto.getEventDate() != null && dto.getEventDate().isBefore(LocalDateTime.now())) {
-            throw new BadRequestException("Дата событие не может быть в прошлом!");
+            throw new BadRequestException("Дата события не может быть в прошлом!");
         }
 
         return toFullDtoWithMeta(eventRepository.save(e));
@@ -342,7 +266,7 @@ public class EventServiceImpl implements EventService {
     //helpers
 
     private void ensureUserExists(long userId) {
-        if (!userRepository.existsById(userId)) {
+        if (!userClient.existsById(userId)) {
             throw new NotFoundException("Пользователь с id=" + userId + " не найден!");
         }
     }
@@ -390,18 +314,15 @@ public class EventServiceImpl implements EventService {
 
         if (dto.getStateAction() != null) {
             if (dto.getStateAction() == AdminStateAction.PUBLISH_EVENT) {
-
                 if (e.getState() != EventState.PENDING) {
                     throw new ConflictException("Статус события должен быть PENDING для его публикации!");
                 }
-
                 if (e.getEventDate().isBefore(LocalDateTime.now().plusHours(1))) {
                     throw new ConflictException("Опубликовать событие можно, только если до его даты остаётся не менее 1 часа.");
                 }
                 e.setState(EventState.PUBLISHED);
                 e.setPublishedOn(LocalDateTime.now());
             } else if (dto.getStateAction() == AdminStateAction.REJECT_EVENT) {
-
                 if (e.getState() == EventState.PUBLISHED) {
                     throw new ConflictException("Отклонить событие разрешается только до его публикации.");
                 }
@@ -410,22 +331,24 @@ public class EventServiceImpl implements EventService {
         }
     }
 
-    private List<EventShortDto> toShortDtosWithMeta(List<Event> events) {
+    private List<EventShortDto> toShortDtosWithMeta(List<Event> events, Boolean onlyAvailable) {
         if (events.isEmpty()) return List.of();
 
         Map<Long, Long> confirmed = getConfirmedMap(events);
         Map<Long, Long> views = getViewsMap(events);
+        Map<Long, UserShortDto> users = getUsersMap(events);
 
-        return events.stream().map(e -> {
-            EventShortDto dto = EventMapper.toShortDto(e);
-
-            dto.setCategory(mapCategory(e.getCategory()));
-            dto.setInitiator(mapInitiator(e.getInitiator()));
-
-            dto.setConfirmedRequests(confirmed.getOrDefault(e.getId(), 0L));
-            dto.setViews(views.getOrDefault(e.getId(), 0L));
-            return dto;
-        }).toList();
+        return events.stream()
+                .filter(e -> filterAvailable(e, onlyAvailable, confirmed))
+                .map(e -> {
+                    EventShortDto dto = EventMapper.toShortDto(e);
+                    dto.setCategory(mapCategory(e.getCategory()));
+                    dto.setInitiator(users.getOrDefault(e.getInitiatorId(),
+                            new UserShortDto(e.getInitiatorId(), "Unknown")));
+                    dto.setConfirmedRequests(confirmed.getOrDefault(e.getId(), 0L));
+                    dto.setViews(views.getOrDefault(e.getId(), 0L));
+                    return dto;
+                }).collect(Collectors.toList());
     }
 
     private List<EventFullDto> toFullDtosWithMeta(List<Event> events) {
@@ -433,13 +356,13 @@ public class EventServiceImpl implements EventService {
 
         Map<Long, Long> confirmed = getConfirmedMap(events);
         Map<Long, Long> views = getViewsMap(events);
+        Map<Long, UserShortDto> users = getUsersMap(events);
 
         return events.stream().map(e -> {
             EventFullDto dto = EventMapper.toFullDto(e);
-
             dto.setCategory(mapCategory(e.getCategory()));
-            dto.setInitiator(mapInitiator(e.getInitiator()));
-
+            dto.setInitiator(users.getOrDefault(e.getInitiatorId(),
+                    new UserShortDto(e.getInitiatorId(), "Unknown")));
             dto.setConfirmedRequests(confirmed.getOrDefault(e.getId(), 0L));
             dto.setViews(views.getOrDefault(e.getId(), 0L));
             return dto;
@@ -449,10 +372,12 @@ public class EventServiceImpl implements EventService {
     private EventFullDto toFullDtoWithMeta(Event e) {
         Map<Long, Long> confirmed = getConfirmedMap(List.of(e));
         Map<Long, Long> views = getViewsMap(List.of(e));
+        UserShortDto userDto = getUsersMap(List.of(e))
+                .getOrDefault(e.getInitiatorId(), new UserShortDto(e.getInitiatorId(), "Unknown"));
 
         EventFullDto dto = EventMapper.toFullDto(e);
         dto.setCategory(mapCategory(e.getCategory()));
-        dto.setInitiator(mapInitiator(e.getInitiator()));
+        dto.setInitiator(userDto);
         dto.setConfirmedRequests(confirmed.getOrDefault(e.getId(), 0L));
         dto.setViews(views.getOrDefault(e.getId(), 0L));
         return dto;
@@ -460,15 +385,7 @@ public class EventServiceImpl implements EventService {
 
     private Map<Long, Long> getConfirmedMap(List<Event> events) {
         List<Long> ids = events.stream().map(Event::getId).toList();
-        List<Object[]> rows = requestRepository.countByEventIdsAndStatus(ids, RequestStatus.CONFIRMED);
-
-        Map<Long, Long> result = new HashMap<>();
-        for (Object[] r : rows) {
-            Long eventId = (Long) r[0];
-            Long cnt = (Long) r[1];
-            result.put(eventId, cnt);
-        }
-        return result;
+        return requestClient.getConfirmedCounts(ids);
     }
 
     private Map<Long, Long> getViewsMap(List<Event> events) {
@@ -485,23 +402,29 @@ public class EventServiceImpl implements EventService {
         return result;
     }
 
+    private Map<Long, UserShortDto> getUsersMap(List<Event> events) {
+        List<Long> ids = events.stream().map(Event::getInitiatorId).distinct().toList();
+        List<UserShortDto> users = userClient.getUsersByIds(ids);
+        return users.stream().collect(Collectors.toMap(UserShortDto::getId, u -> u));
+    }
+
+    private boolean filterAvailable(Event e, Boolean onlyAvailable, Map<Long, Long> confirmed) {
+        if (!Boolean.TRUE.equals(onlyAvailable)) return true;
+        if (e.getParticipantLimit() == 0) return true;
+        long cnt = confirmed.getOrDefault(e.getId(), 0L);
+        return cnt < e.getParticipantLimit();
+    }
+
     private <T> List<T> slice(List<T> list, int from, int size) {
         if (from >= list.size()) return List.of();
         int to = Math.min(list.size(), from + size);
         return list.subList(from, to);
     }
 
-    private CategoryDto mapCategory(Category c) {
+    private CategoryDto mapCategory(ru.practicum.ewm.category.model.Category c) {
         CategoryDto dto = new CategoryDto();
         dto.setId(c.getId());
         dto.setName(c.getName());
-        return dto;
-    }
-
-    private UserShortDto mapInitiator(User u) {
-        UserShortDto dto = new UserShortDto();
-        dto.setId(u.getId());
-        dto.setName(u.getName());
         return dto;
     }
 }

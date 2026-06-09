@@ -1,13 +1,17 @@
 package ru.practicum.ewm.events.repository;
 
 import org.springframework.data.jpa.domain.Specification;
-import ru.practicum.ewm.events.model.*;
+import ru.practicum.ewm.events.model.Event;
+import ru.practicum.ewm.events.model.EventState;
 
-import jakarta.persistence.criteria.*;
+import jakarta.persistence.criteria.Expression;
 import java.time.LocalDateTime;
 import java.util.List;
 
 public final class EventSpecifications {
+
+    private EventSpecifications() {
+    }
 
     public static Specification<Event> stateIn(List<EventState> states) {
         return (root, query, cb) -> {
@@ -19,7 +23,7 @@ public final class EventSpecifications {
     public static Specification<Event> initiatorIn(List<Long> userIds) {
         return (root, query, cb) -> {
             if (userIds == null || userIds.isEmpty()) return cb.conjunction();
-            return root.get("initiator").get("id").in(userIds);
+            return root.get("initiatorId").in(userIds);
         };
     }
 
@@ -35,11 +39,13 @@ public final class EventSpecifications {
     }
 
     public static Specification<Event> eventDateAfter(LocalDateTime start) {
-        return (root, query, cb) -> start == null ? cb.conjunction() : cb.greaterThanOrEqualTo(root.get("eventDate"), start);
+        return (root, query, cb) -> start == null ? cb.conjunction()
+                : cb.greaterThanOrEqualTo(root.get("eventDate"), start);
     }
 
     public static Specification<Event> eventDateBefore(LocalDateTime end) {
-        return (root, query, cb) -> end == null ? cb.conjunction() : cb.lessThanOrEqualTo(root.get("eventDate"), end);
+        return (root, query, cb) -> end == null ? cb.conjunction()
+                : cb.lessThanOrEqualTo(root.get("eventDate"), end);
     }
 
     public static Specification<Event> text(String text) {
@@ -52,26 +58,7 @@ public final class EventSpecifications {
         };
     }
 
-
-//onlyAvailable=true:
-//participantLimit == 0  => доступно всегда
-//иначе confirmedRequests < participantLimit
-    public static Specification<Event> onlyAvailable(Boolean onlyAvailable) {
-        return (root, query, cb) -> {
-            if (onlyAvailable == null || !onlyAvailable) return cb.conjunction();
-
-            Predicate unlimited = cb.equal(root.get("participantLimit"), 0);
-
-            Subquery<Long> sub = query.subquery(Long.class);
-            Root<ParticipationRequest> reqRoot = sub.from(ParticipationRequest.class);
-            sub.select(cb.count(reqRoot.get("id")));
-            sub.where(
-                    cb.equal(reqRoot.get("event").get("id"), root.get("id")),
-                    cb.equal(reqRoot.get("status"), RequestStatus.CONFIRMED)
-            );
-
-            Predicate limitNotReached = cb.greaterThan(root.get("participantLimit"), sub);
-            return cb.or(unlimited, limitNotReached);
-        };
+    public static Specification<Event> participantLimitUnlimited() {
+        return (root, query, cb) -> cb.equal(root.get("participantLimit"), 0);
     }
 }

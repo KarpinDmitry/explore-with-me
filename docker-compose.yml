@@ -80,8 +80,58 @@ services:
       POSTGRES_PASSWORD: ewm
     ports:
       - "5434:5432"
-    volumes:
-      - ./docker-init:/docker-entrypoint-initdb.d
+
+  user-service:
+    build:
+      context: .
+      dockerfile: core/user-service/Dockerfile
+    depends_on:
+      config-server:
+        condition: service_healthy
+      user-db:
+        condition: service_started
+    environment:
+      EUREKA_URL: http://discovery-server:8761/eureka/
+      DB_HOST: user-db
+      DB_PORT: 5432
+      DB_NAME: ewm-users
+      DB_USER: ewm
+      DB_PASSWORD: ewm
+
+  user-db:
+    image: postgres:16.1
+    environment:
+      POSTGRES_DB: ewm-users
+      POSTGRES_USER: ewm
+      POSTGRES_PASSWORD: ewm
+    ports:
+      - "5435:5432"
+
+  request-service:
+    build:
+      context: .
+      dockerfile: core/request-service/Dockerfile
+    depends_on:
+      config-server:
+        condition: service_healthy
+      request-db:
+        condition: service_started
+    environment:
+      EUREKA_URL: http://discovery-server:8761/eureka/
+      DB_HOST: request-db
+      DB_PORT: 5432
+      DB_NAME: ewm-requests
+      DB_USER: ewm
+      DB_PASSWORD: ewm
+
+  request-db:
+    image: postgres:16.1
+    environment:
+      POSTGRES_DB: ewm-requests
+      POSTGRES_USER: ewm
+      POSTGRES_PASSWORD: ewm
+    ports:
+      - "5436:5432"
 
   gateway-server:
     build:
