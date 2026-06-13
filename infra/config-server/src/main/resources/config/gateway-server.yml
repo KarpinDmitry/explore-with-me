@@ -5,14 +5,31 @@ spring:
   cloud:
     gateway:
       routes:
+        # user-service: admin users management (must be before /admin/**)
+        - id: user-service-admin
+          uri: lb://user-service
+          predicates:
+            - Path=/admin/users, /admin/users/**
+
+        # request-service: user participation requests (must be before /users/**)
+        - id: request-service-private
+          uri: lb://request-service
+          predicates:
+            - Path=/users/*/requests, /users/*/requests/**
+
+        # main-service: event admin
         - id: ewm-main-service-admin
           uri: lb://main-service
           predicates:
             - Path=/admin/**
+
+        # main-service: private event operations
         - id: ewm-main-service-private
           uri: lb://main-service
           predicates:
             - Path=/users/**
+
+        # main-service: public endpoints
         - id: ewm-main-service-public
           uri: lb://main-service
           predicates:

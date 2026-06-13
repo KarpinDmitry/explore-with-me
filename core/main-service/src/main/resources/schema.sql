@@ -1,12 +1,3 @@
--- USERS
-CREATE TABLE IF NOT EXISTS users
-(
-    id    BIGSERIAL PRIMARY KEY,
-    name  VARCHAR(250) NOT NULL,
-    email VARCHAR(254) NOT NULL UNIQUE
-);
-
-
 -- CATEGORIES
 CREATE TABLE IF NOT EXISTS categories
 (
@@ -15,7 +6,7 @@ CREATE TABLE IF NOT EXISTS categories
 );
 
 
--- EVENTS
+-- EVENTS (initiator_id stores user ID from user-service, no FK constraint)
 CREATE TABLE IF NOT EXISTS events
 (
     id                 BIGSERIAL PRIMARY KEY,
@@ -24,7 +15,7 @@ CREATE TABLE IF NOT EXISTS events
     description        VARCHAR(7000) NOT NULL,
     event_date         TIMESTAMP WITHOUT TIME ZONE NOT NULL,
     category_id        BIGINT NOT NULL REFERENCES categories (id),
-    initiator_id       BIGINT NOT NULL REFERENCES users (id),
+    initiator_id       BIGINT NOT NULL,
     paid               BOOLEAN NOT NULL DEFAULT FALSE,
     participant_limit  INT     NOT NULL DEFAULT 0,
     request_moderation BOOLEAN NOT NULL DEFAULT TRUE,
@@ -55,19 +46,6 @@ CREATE TABLE IF NOT EXISTS compilation_events
     PRIMARY KEY (compilation_id, event_id)
 );
 
-
--- PARTICIPATION REQUESTS
-CREATE TABLE IF NOT EXISTS participation_requests
-(
-    id           BIGSERIAL PRIMARY KEY,
-    created      TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT NOW(),
-    event_id     BIGINT NOT NULL REFERENCES events (id),
-    requester_id BIGINT NOT NULL REFERENCES users (id),
-    status       VARCHAR(20) NOT NULL DEFAULT 'PENDING',
-
-    CONSTRAINT uq_participation_request UNIQUE (event_id, requester_id),
-    CONSTRAINT chk_request_status CHECK (status IN ('PENDING', 'CONFIRMED', 'REJECTED', 'CANCELED'))
-);
 
 -- LOCATIONS
 CREATE TABLE IF NOT EXISTS locations (

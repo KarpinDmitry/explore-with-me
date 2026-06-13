@@ -17,6 +17,9 @@ spring:
   cloud:
     config:
       enabled: false
+    openfeign:
+      circuitbreaker:
+        enabled: false
 
 eureka:
   client:
