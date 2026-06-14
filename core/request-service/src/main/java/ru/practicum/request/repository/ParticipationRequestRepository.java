@@ -32,4 +32,6 @@ public interface ParticipationRequestRepository extends JpaRepository<Participat
     List<ParticipationRequest> findAllByRequesterIdOrderByIdAsc(Long requesterId);
 
     Optional<ParticipationRequest> findByIdAndRequesterId(Long id, Long requesterId);
+
+    boolean existsByEventIdAndRequesterIdAndStatus(Long eventId, Long requesterId, RequestStatus status);
 }

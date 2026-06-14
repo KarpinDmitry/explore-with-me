@@ -24,3 +24,12 @@ spring:
 eureka:
   client:
     enabled: false
+
+grpc:
+  client:
+    collector:
+      address: 'static://localhost:9080'
+      negotiationType: plaintext
+    analyzer:
+      address: 'static://localhost:9081'
+      negotiationType: plaintext

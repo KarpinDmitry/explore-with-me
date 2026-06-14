@@ -8,6 +8,7 @@ import java.time.LocalDateTime;
 
 @Data
 public class EventFullDto {
+
     private Long id;
 
     private String title;
@@ -34,5 +35,5 @@ public class EventFullDto {
     private LocalDateTime publishedOn;
 
     private Long confirmedRequests;
-    private Long views;
+    private Double rating;
 }

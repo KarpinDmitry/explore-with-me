@@ -7,6 +7,7 @@ import java.time.LocalDateTime;
 
 @Data
 public class EventShortDto {
+
     private Long id;
     private String title;
     private String annotation;
@@ -20,5 +21,5 @@ public class EventShortDto {
     private Boolean paid;
 
     private Long confirmedRequests;
-    private Long views;
+    private Double rating;
 }

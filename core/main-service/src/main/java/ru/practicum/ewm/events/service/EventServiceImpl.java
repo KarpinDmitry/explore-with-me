@@ -10,9 +10,23 @@ import ru.practicum.ewm.category.model.Category;
 import ru.practicum.ewm.category.repository.CategoryRepository;
 import ru.practicum.ewm.client.RequestClient;
 import ru.practicum.ewm.client.UserClient;
-import ru.practicum.ewm.events.dto.*;
+import ru.practicum.ewm.events.dto.BatchStatusChangeRequest;
+import ru.practicum.ewm.events.dto.CategoryDto;
+import ru.practicum.ewm.events.dto.EventFullDto;
+import ru.practicum.ewm.events.dto.EventRequestStatusUpdateRequest;
+import ru.practicum.ewm.events.dto.EventRequestStatusUpdateResult;
+import ru.practicum.ewm.events.dto.EventShortDto;
+import ru.practicum.ewm.events.dto.NewEventDto;
+import ru.practicum.ewm.events.dto.ParticipationRequestDto;
+import ru.practicum.ewm.events.dto.UpdateEventAdminRequest;
+import ru.practicum.ewm.events.dto.UpdateEventUserRequest;
+import ru.practicum.ewm.events.dto.UserShortDto;
 import ru.practicum.ewm.events.mapper.EventMapper;
-import ru.practicum.ewm.events.model.*;
+import ru.practicum.ewm.events.model.AdminStateAction;
+import ru.practicum.ewm.events.model.Event;
+import ru.practicum.ewm.events.model.EventState;
+import ru.practicum.ewm.events.model.PublicEventSort;
+import ru.practicum.ewm.events.model.UserStateAction;
 import ru.practicum.ewm.events.repository.EventRepository;
 import ru.practicum.ewm.events.repository.EventSpecifications;
 import ru.practicum.ewm.events.util.DateTimeUtil;
@@ -20,9 +34,14 @@ import ru.practicum.ewm.events.util.OffsetBasedPageRequest;
 import ru.practicum.ewm.exception.BadRequestException;
 import ru.practicum.ewm.exception.ConflictException;
 import ru.practicum.ewm.exception.NotFoundException;
+import ru.practicum.ewm.stats.proto.RecommendedEventProto;
 
 import java.time.LocalDateTime;
-import java.util.*;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 import java.util.stream.Collectors;
 
 @Service
@@ -50,8 +69,6 @@ public class EventServiceImpl implements EventService {
                                                int size,
                                                HttpServletRequest request) {
 
-        statsFacade.hit(request);
-
         LocalDateTime start = DateTimeUtil.parseNullable(rangeStart);
         LocalDateTime end = DateTimeUtil.parseNullable(rangeEnd);
 
@@ -74,7 +91,7 @@ public class EventServiceImpl implements EventService {
             List<Event> all = eventRepository.findAll(spec);
             List<EventShortDto> mapped = toShortDtosWithMeta(all, onlyAvailable);
             mapped.sort(
-                    Comparator.comparingLong((EventShortDto d) -> d.getViews() == null ? 0L : d.getViews())
+                    Comparator.comparingDouble((EventShortDto d) -> d.getRating() == null ? 0.0 : d.getRating())
                             .reversed()
             );
             return slice(mapped, from, size);
@@ -88,14 +105,57 @@ public class EventServiceImpl implements EventService {
     }
 
     @Override
-    public EventFullDto getPublicEvent(long id, HttpServletRequest request) {
-        statsFacade.hit(request);
-
+    public EventFullDto getPublicEvent(long id, long userId) {
         Event event = eventRepository.findById(id)
                 .filter(e -> e.getState() == EventState.PUBLISHED)
                 .orElseThrow(() -> new NotFoundException("Событие с id=" + id + " не найдено!"));
 
+        statsFacade.sendView(userId, id);
         return toFullDtoWithMeta(event);
+    }
+
+    @Override
+    public List<EventShortDto> getRecommendations(long userId, int maxResults) {
+        List<RecommendedEventProto> recommended = statsFacade.getRecommendations(userId, maxResults);
+        if (recommended.isEmpty()) {
+            return List.of();
+        }
+
+        List<Long> ids = recommended.stream().map(RecommendedEventProto::getEventId).toList();
+        Map<Long, Float> scores = recommended.stream()
+                .collect(Collectors.toMap(RecommendedEventProto::getEventId, RecommendedEventProto::getScore));
+
+        List<Event> events = eventRepository.findAllById(ids).stream()
+                .filter(e -> e.getState() == EventState.PUBLISHED)
+                .toList();
+
+        Map<Long, Long> confirmed = getConfirmedMap(events);
+        Map<Long, UserShortDto> users = getUsersMap(events);
+
+        return events.stream().map(e -> {
+            EventShortDto dto = EventMapper.toShortDto(e);
+            dto.setCategory(mapCategory(e.getCategory()));
+            dto.setInitiator(users.getOrDefault(e.getInitiatorId(),
+                    new UserShortDto(e.getInitiatorId(), "Unknown")));
+            dto.setConfirmedRequests(confirmed.getOrDefault(e.getId(), 0L));
+            dto.setRating((double) scores.getOrDefault(e.getId(), 0f));
+            return dto;
+        }).collect(Collectors.toList());
+    }
+
+    @Override
+    @Transactional
+    public void likeEvent(long eventId, long userId) {
+        Event event = eventRepository.findById(eventId)
+                .filter(e -> e.getState() == EventState.PUBLISHED)
+                .orElseThrow(() -> new NotFoundException("Событие с id=" + eventId + " не найдено!"));
+
+        boolean hasConfirmed = requestClient.isUserParticipant(userId, eventId);
+        if (!hasConfirmed) {
+            throw new BadRequestException("Лайкнуть можно только посещённое мероприятие!");
+        }
+
+        statsFacade.sendLike(userId, event.getId());
     }
 
     //PRIVATE
@@ -143,7 +203,7 @@ public class EventServiceImpl implements EventService {
         Event saved = eventRepository.save(e);
 
         EventFullDto out = toFullDtoWithMeta(saved);
-        out.setViews(0L);
+        out.setRating(0.0);
         out.setConfirmedRequests(0L);
         return out;
     }
@@ -335,7 +395,7 @@ public class EventServiceImpl implements EventService {
         if (events.isEmpty()) return List.of();
 
         Map<Long, Long> confirmed = getConfirmedMap(events);
-        Map<Long, Long> views = getViewsMap(events);
+        Map<Long, Double> ratings = getRatingsMap(events);
         Map<Long, UserShortDto> users = getUsersMap(events);
 
         return events.stream()
@@ -346,7 +406,7 @@ public class EventServiceImpl implements EventService {
                     dto.setInitiator(users.getOrDefault(e.getInitiatorId(),
                             new UserShortDto(e.getInitiatorId(), "Unknown")));
                     dto.setConfirmedRequests(confirmed.getOrDefault(e.getId(), 0L));
-                    dto.setViews(views.getOrDefault(e.getId(), 0L));
+                    dto.setRating(ratings.getOrDefault(e.getId(), 0.0));
                     return dto;
                 }).collect(Collectors.toList());
     }
@@ -355,7 +415,7 @@ public class EventServiceImpl implements EventService {
         if (events.isEmpty()) return List.of();
 
         Map<Long, Long> confirmed = getConfirmedMap(events);
-        Map<Long, Long> views = getViewsMap(events);
+        Map<Long, Double> ratings = getRatingsMap(events);
         Map<Long, UserShortDto> users = getUsersMap(events);
 
         return events.stream().map(e -> {
@@ -364,14 +424,14 @@ public class EventServiceImpl implements EventService {
             dto.setInitiator(users.getOrDefault(e.getInitiatorId(),
                     new UserShortDto(e.getInitiatorId(), "Unknown")));
             dto.setConfirmedRequests(confirmed.getOrDefault(e.getId(), 0L));
-            dto.setViews(views.getOrDefault(e.getId(), 0L));
+            dto.setRating(ratings.getOrDefault(e.getId(), 0.0));
             return dto;
         }).toList();
     }
 
     private EventFullDto toFullDtoWithMeta(Event e) {
         Map<Long, Long> confirmed = getConfirmedMap(List.of(e));
-        Map<Long, Long> views = getViewsMap(List.of(e));
+        Map<Long, Double> ratings = getRatingsMap(List.of(e));
         UserShortDto userDto = getUsersMap(List.of(e))
                 .getOrDefault(e.getInitiatorId(), new UserShortDto(e.getInitiatorId(), "Unknown"));
 
@@ -379,7 +439,7 @@ public class EventServiceImpl implements EventService {
         dto.setCategory(mapCategory(e.getCategory()));
         dto.setInitiator(userDto);
         dto.setConfirmedRequests(confirmed.getOrDefault(e.getId(), 0L));
-        dto.setViews(views.getOrDefault(e.getId(), 0L));
+        dto.setRating(ratings.getOrDefault(e.getId(), 0.0));
         return dto;
     }
 
@@ -388,18 +448,9 @@ public class EventServiceImpl implements EventService {
         return requestClient.getConfirmedCounts(ids);
     }
 
-    private Map<Long, Long> getViewsMap(List<Event> events) {
-        List<String> uris = events.stream()
-                .map(e -> "/events/" + e.getId())
-                .toList();
-
-        Map<String, Long> uriViews = statsFacade.getViews(uris);
-
-        Map<Long, Long> result = new HashMap<>();
-        for (Event e : events) {
-            result.put(e.getId(), uriViews.getOrDefault("/events/" + e.getId(), 0L));
-        }
-        return result;
+    private Map<Long, Double> getRatingsMap(List<Event> events) {
+        List<Long> ids = events.stream().map(Event::getId).toList();
+        return statsFacade.getRatings(ids);
     }
 
     private Map<Long, UserShortDto> getUsersMap(List<Event> events) {
@@ -418,7 +469,7 @@ public class EventServiceImpl implements EventService {
     private <T> List<T> slice(List<T> list, int from, int size) {
         if (from >= list.size()) return List.of();
         int to = Math.min(list.size(), from + size);
-        return list.subList(from, to);
+        return new ArrayList<>(list.subList(from, to));
     }
 
     private CategoryDto mapCategory(ru.practicum.ewm.category.model.Category c) {

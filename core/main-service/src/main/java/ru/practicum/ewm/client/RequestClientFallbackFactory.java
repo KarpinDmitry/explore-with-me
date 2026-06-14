@@ -36,6 +36,12 @@ public class RequestClientFallbackFactory implements FallbackFactory<RequestClie
                 log.warn("request-service недоступен (getConfirmedCounts): {}", cause.getMessage());
                 return Map.of();
             }
+
+            @Override
+            public boolean isUserParticipant(Long userId, Long eventId) {
+                log.warn("request-service недоступен (isUserParticipant): {}", cause.getMessage());
+                return false;
+            }
         };
     }
 }

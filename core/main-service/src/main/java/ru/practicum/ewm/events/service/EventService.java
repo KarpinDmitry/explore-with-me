@@ -1,7 +1,14 @@
 package ru.practicum.ewm.events.service;
 
 import jakarta.servlet.http.HttpServletRequest;
-import ru.practicum.ewm.events.dto.*;
+import ru.practicum.ewm.events.dto.EventFullDto;
+import ru.practicum.ewm.events.dto.EventShortDto;
+import ru.practicum.ewm.events.dto.EventRequestStatusUpdateRequest;
+import ru.practicum.ewm.events.dto.EventRequestStatusUpdateResult;
+import ru.practicum.ewm.events.dto.NewEventDto;
+import ru.practicum.ewm.events.dto.ParticipationRequestDto;
+import ru.practicum.ewm.events.dto.UpdateEventAdminRequest;
+import ru.practicum.ewm.events.dto.UpdateEventUserRequest;
 import ru.practicum.ewm.events.model.EventState;
 import ru.practicum.ewm.events.model.PublicEventSort;
 
@@ -21,7 +28,11 @@ public interface EventService {
                                         int size,
                                         HttpServletRequest request);
 
-    EventFullDto getPublicEvent(long id, HttpServletRequest request);
+    EventFullDto getPublicEvent(long id, long userId);
+
+    List<EventShortDto> getRecommendations(long userId, int maxResults);
+
+    void likeEvent(long eventId, long userId);
 
     // private
     List<EventShortDto> getUserEvents(long userId, int from, int size);

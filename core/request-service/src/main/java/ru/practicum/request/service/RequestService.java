@@ -20,4 +20,6 @@ public interface RequestService {
     EventRequestStatusUpdateResult changeRequestStatus(long eventId, BatchStatusChangeRequest dto);
 
     Map<Long, Long> getConfirmedCounts(List<Long> eventIds);
+
+    boolean isUserParticipant(long userId, long eventId);
 }
