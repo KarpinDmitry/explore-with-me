@@ -1,0 +1,12 @@
+server:
+  port: 0
+
+spring:
+  kafka:
+    bootstrap-servers: ${KAFKA_BROKERS:localhost:9092}
+    consumer:
+      group-id: aggregator-group
+
+logging:
+  level:
+    ru.practicum: INFO

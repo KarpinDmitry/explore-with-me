@@ -23,7 +23,13 @@ import ru.practicum.ewm.events.util.OffsetBasedPageRequest;
 import ru.practicum.ewm.exception.NotFoundException;
 import ru.practicum.ewm.category.model.Category;
 
-import java.util.*;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 @Service
@@ -124,7 +130,7 @@ public class CompilationServiceImpl implements CompilationService {
 
         List<Long> eventIds = events.stream().map(Event::getId).toList();
         Map<Long, Long> confirmed = requestClient.getConfirmedCounts(eventIds);
-        Map<Long, Long> views = getViewsMap(events);
+        Map<Long, Double> ratings = statsFacade.getRatings(eventIds);
 
         List<Long> initiatorIds = events.stream().map(Event::getInitiatorId).distinct().toList();
         Map<Long, UserShortDto> users = userClient.getUsersByIds(initiatorIds)
@@ -137,23 +143,9 @@ public class CompilationServiceImpl implements CompilationService {
             dto.setInitiator(users.getOrDefault(e.getInitiatorId(),
                     new UserShortDto(e.getInitiatorId(), "Unknown")));
             dto.setConfirmedRequests(confirmed.getOrDefault(e.getId(), 0L));
-            dto.setViews(views.getOrDefault(e.getId(), 0L));
+            dto.setRating(ratings.getOrDefault(e.getId(), 0.0));
             return dto;
         }).toList();
-    }
-
-    private Map<Long, Long> getViewsMap(List<Event> events) {
-        List<String> uris = events.stream()
-                .map(e -> "/events/" + e.getId())
-                .toList();
-
-        Map<String, Long> uriViews = statsFacade.getViews(uris);
-
-        Map<Long, Long> result = new HashMap<>();
-        for (Event e : events) {
-            result.put(e.getId(), uriViews.getOrDefault("/events/" + e.getId(), 0L));
-        }
-        return result;
     }
 
     private CategoryDto mapCategory(Category c) {

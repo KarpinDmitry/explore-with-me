@@ -74,11 +74,9 @@ public class LocationServiceImpl implements LocationService {
         List<Long> initiatorIds = events.stream().map(Event::getInitiatorId).distinct().toList();
 
         Map<Long, Long> confirmed = requestClient.getConfirmedCounts(eventIds);
+        Map<Long, Double> ratings = statsFacade.getRatings(eventIds);
         Map<Long, UserShortDto> users = userClient.getUsersByIds(initiatorIds)
                 .stream().collect(Collectors.toMap(UserShortDto::getId, u -> u));
-
-        List<String> uris = events.stream().map(e -> "/events/" + e.getId()).toList();
-        Map<String, Long> uriViews = statsFacade.getViews(uris);
 
         return events.stream().map(e -> {
             EventShortDto dto = EventMapper.toShortDto(e);
@@ -89,7 +87,7 @@ public class LocationServiceImpl implements LocationService {
             dto.setInitiator(users.getOrDefault(e.getInitiatorId(),
                     new UserShortDto(e.getInitiatorId(), "Unknown")));
             dto.setConfirmedRequests(confirmed.getOrDefault(e.getId(), 0L));
-            dto.setViews(uriViews.getOrDefault("/events/" + e.getId(), 0L));
+            dto.setRating(ratings.getOrDefault(e.getId(), 0.0));
             return dto;
         }).toList();
     }

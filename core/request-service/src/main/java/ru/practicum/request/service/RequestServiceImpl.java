@@ -16,6 +16,8 @@ import ru.practicum.request.model.ParticipationRequest;
 import ru.practicum.request.model.RequestStatus;
 import ru.practicum.request.model.RequestUpdateStatus;
 import ru.practicum.request.repository.ParticipationRequestRepository;
+import ru.practicum.stats.client.CollectorGrpcClient;
+import ru.practicum.ewm.stats.proto.ActionTypeProto;
 
 import java.time.LocalDateTime;
 import java.time.temporal.ChronoUnit;
@@ -31,6 +33,7 @@ public class RequestServiceImpl implements RequestService {
     private final ParticipationRequestRepository requestRepository;
     private final EventClient eventClient;
     private final UserClient userClient;
+    private final CollectorGrpcClient collectorClient;
 
     @Override
     @Transactional
@@ -71,7 +74,11 @@ public class RequestServiceImpl implements RequestService {
             pr.setStatus(RequestStatus.PENDING);
         }
 
-        return RequestMapper.toDto(requestRepository.save(pr));
+        ParticipationRequest saved = requestRepository.save(pr);
+
+        collectorClient.sendUserAction(userId, eventId, ActionTypeProto.ACTION_REGISTER);
+
+        return RequestMapper.toDto(saved);
     }
 
     @Override
@@ -157,7 +164,8 @@ public class RequestServiceImpl implements RequestService {
             requestRepository.saveAll(requests);
 
             if (confirmed >= limit) {
-                List<ParticipationRequest> pending = requestRepository.findAllByEventIdAndStatus(eventId, RequestStatus.PENDING);
+                List<ParticipationRequest> pending = requestRepository
+                        .findAllByEventIdAndStatus(eventId, RequestStatus.PENDING);
                 for (ParticipationRequest p : pending) {
                     p.setStatus(RequestStatus.REJECTED);
                 }
@@ -188,5 +196,11 @@ public class RequestServiceImpl implements RequestService {
             result.put(evId, cnt);
         }
         return result;
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public boolean isUserParticipant(long userId, long eventId) {
+        return requestRepository.existsByEventIdAndRequesterIdAndStatus(eventId, userId, RequestStatus.CONFIRMED);
     }
 }

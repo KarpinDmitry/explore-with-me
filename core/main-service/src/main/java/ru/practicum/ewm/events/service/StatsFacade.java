@@ -1,84 +1,51 @@
 package ru.practicum.ewm.events.service;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Service;
-import ru.practicum.stats.client.StatsClient;
-import ru.practicum.stats.dto.EndpointHitDto;
-import ru.practicum.stats.dto.ViewStatsDto;
+import ru.practicum.ewm.stats.proto.ActionTypeProto;
+import ru.practicum.ewm.stats.proto.RecommendedEventProto;
+import ru.practicum.stats.client.AnalyzerGrpcClient;
+import ru.practicum.stats.client.CollectorGrpcClient;
 
-import java.time.LocalDateTime;
-import java.util.*;
-
-import static ru.practicum.ewm.events.util.DateTimeUtil.FORMATTER;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 
 @Slf4j
 @Service
 @RequiredArgsConstructor
 public class StatsFacade {
 
-    private static final String APP = "ewm-main-service";
-    private static final LocalDateTime STATS_START = LocalDateTime.of(1970, 1, 1, 0, 0);
-    private static final String FALLBACK_TEST_IP = "121.0.0.1";
+    private final CollectorGrpcClient collectorClient;
+    private final AnalyzerGrpcClient analyzerClient;
 
-    private final StatsClient statsClient;
-    private final ObjectMapper objectMapper;
-
-    public void hit(HttpServletRequest request) {
-        try {
-            EndpointHitDto hit = EndpointHitDto.builder()
-                    .app(APP)
-                    .uri(request.getRequestURI())
-                    .ip(resolveIp(request))
-                    .timestamp(LocalDateTime.now().format(FORMATTER))
-                    .build();
-
-            statsClient.saveHit(hit);
-        } catch (Exception e) {
-            log.warn("Stats hit failed: {}", e.getMessage());
-        }
+    public void sendView(long userId, long eventId) {
+        collectorClient.sendUserAction(userId, eventId, ActionTypeProto.ACTION_VIEW);
     }
 
-    public Map<String, Long> getViews(List<String> uris) {
-        if (uris == null || uris.isEmpty()) return Map.of();
+    public void sendLike(long userId, long eventId) {
+        collectorClient.sendUserAction(userId, eventId, ActionTypeProto.ACTION_LIKE);
+    }
 
-        try {
-            ResponseEntity<Object> resp = statsClient.getStats(STATS_START, LocalDateTime.now(), uris, true);
-            Object body = resp.getBody();
-            if (body == null) return Map.of();
+    public void sendRegister(long userId, long eventId) {
+        collectorClient.sendUserAction(userId, eventId, ActionTypeProto.ACTION_REGISTER);
+    }
 
-            List<ViewStatsDto> list = objectMapper.convertValue(body, new TypeReference<>() {});
-            Map<String, Long> result = new HashMap<>();
-            for (ViewStatsDto vs : list) {
-                result.put(vs.getUri(), vs.getHits() == null ? 0L : vs.getHits());
-            }
-            return result;
-        } catch (Exception e) {
-            log.warn("Stats getViews failed: {}", e.getMessage());
+    public Map<Long, Double> getRatings(List<Long> eventIds) {
+        if (eventIds == null || eventIds.isEmpty()) {
             return Map.of();
         }
+        List<RecommendedEventProto> counts = analyzerClient.getInteractionsCount(eventIds);
+        Map<Long, Double> result = new HashMap<>();
+        for (RecommendedEventProto proto : counts) {
+            result.put(proto.getEventId(), (double) proto.getScore());
+        }
+        return result;
     }
 
-    private String resolveIp(HttpServletRequest request) {
-
-        String xff = request.getHeader("X-Forwarded-For");
-        if (xff != null && !xff.isBlank()) {
-            return xff.split(",")[0].trim();
-        }
-
-        String addr = request.getRemoteAddr();
-        if (addr == null || addr.isBlank()) {
-            return FALLBACK_TEST_IP;
-        }
-        //фикс теста stats после main
-        if ("127.0.0.1".equals(addr) || "0:0:0:0:0:0:0:1".equals(addr)
-                || addr.startsWith("10.") || addr.startsWith("172.") || addr.startsWith("192.168.")) {
-            return FALLBACK_TEST_IP;
-        }
-        return addr;
+    public List<RecommendedEventProto> getRecommendations(long userId, int maxResults) {
+        return analyzerClient.getRecommendationsForUser(userId, maxResults)
+                .toList();
     }
 }
